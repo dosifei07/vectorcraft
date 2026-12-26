@@ -1147,7 +1147,8 @@ pub(super) fn picture(app: &mut VectorcraftApp, ui: &mut Ui, space: &CanvasSpace
     let smooth_images = smooth_images(&app.session.prefs, pixel.is_some());
     let followed = followed_keys(&mut app.canvas, &app.session, st);
     let placed = placed_key(&mut app.canvas.placed_keys, &app.session, st);
-    let key = cache_key(app, ui.ctx(), st, env.tokens.tokens(), &view, (w, h, ppp), (pixel, smooth_images, followed, placed));
+    let peek = peeking(app, ui.ctx(), Some(win));
+    let key = cache_key(app, ui.ctx(), st, env.tokens.tokens(), &view, (w, h, ppp), (pixel, smooth_images, followed, placed, peek));
     // Placed documents' bitmaps are being made: draw again when they are ready.
     if vectorcraft_render::placed_document::busy() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
@@ -1218,6 +1219,37 @@ pub(super) fn picture(app: &mut VectorcraftApp, ui: &mut Ui, space: &CanvasSpace
     RasterDisplay::painted(tl!("Artwork"), size, paint).picture().show_at(ui, rect);
 }
 
+/// Whether `~` (Backtick) is held while `win`'s canvas has the keys and no dialog does.
+pub(super) fn peeking(app: &VectorcraftApp, ctx: &egui::Context, win: Option<Win>) -> bool {
+    let Some(win) = win else { return false };
+    !app.dialog_has_keys() && super::tool_adapter::canvas_has_keys(app, super::canvas_id(win)) && ctx.input(|i| i.key_down(egui::Key::Backtick))
+}
+
+/// Whether `n` is or holds a template layer.
+fn holds_template(n: &vectorcraft_doc::Node) -> bool {
+    n.is_template() || n.children().is_some_and(|c| c.iter().any(|c| holds_template(c)))
+}
+
+/// The nodes a reference peek hides: every node not in a template layer and its art.
+fn hidden_for_peek(doc: &vectorcraft_doc::Document) -> Vec<u64> {
+    fn walk(n: &vectorcraft_doc::Node, in_template: bool, hidden: &mut Vec<u64>) {
+        let inside = in_template || n.is_template();
+        if !inside {
+            hidden.push(n.id.0);
+        }
+        if let Some(children) = n.children() {
+            for c in children {
+                walk(c, inside, hidden);
+            }
+        }
+    }
+    let mut hidden = vec![];
+    for layer in &doc.layers {
+        walk(layer, false, &mut hidden);
+    }
+    hidden
+}
+
 /// What the cached frame depends on.
 pub(super) fn cache_key(
     app: &VectorcraftApp,
@@ -1226,10 +1258,14 @@ pub(super) fn cache_key(
     t: &Tokens,
     v: &CanvasView,
     (w, h, ppp): (u32, u32, f32),
-    (pixel, smooth_images, [plugins, fonts, stand_ins], placed): (Option<[i64; 4]>, bool, [u64; 3], u64),
+    (pixel, smooth_images, [plugins, fonts, stand_ins], placed, peek_held): (Option<[i64; 4]>, bool, [u64; 3], u64, bool),
 ) -> CacheKey {
     // Paths made into guides are drawn as the ruler guides are (Preferences › Guides & Grid).
     let [r, g, b, _] = guide_color(&app.session.prefs, t).0;
+    // `~` peeks at the reference image: only template layers draw, with no art around them. Without
+    // a template layer to show, the key stays as it is.
+    let peek = peek_held && st.doc.layers.iter().any(|l| holds_template(l));
+    let outline = app.outline_view() && !peek;
     CacheKey {
         guide: ([r, g, b], app.session.prefs.guide_style == "dots"),
         doc: st.uid as usize,
@@ -1240,12 +1276,13 @@ pub(super) fn cache_key(
         cy: v.center.y,
         w,
         h,
-        outline: app.outline_view(),
+        outline,
         trim: app.ui.view.trim_view,
         templates: app.ui.view.templates,
+        peek,
         guides: app.ui.view.guides_shown(),
         ppp,
-        hidden: vec![],
+        hidden: if peek { hidden_for_peek(&st.doc) } else { vec![] },
         rot: v.rotation,
         anti_alias: app.session.prefs.anti_aliased_artwork,
         highlight_alternate_glyphs: app.session.prefs.highlight_alternate_glyphs,
@@ -1266,7 +1303,7 @@ pub(super) fn cache_key(
         trace_source: app.ui.trace_hold_source.clone(),
         // Preferences › User Interface › Use Monitor Profile for Canvas.
         display: app.display_profile.key(app.session.prefs.monitor_profile_display),
-        backdrop: backdrop(app, st, app.outline_view()),
+        backdrop: backdrop(app, st, outline),
         color: color_key(),
     }
 }
@@ -1559,14 +1596,22 @@ pub(super) fn frame_options(
     mask_view: Option<vectorcraft_doc::NodeId>,
     smooth_images: bool,
 ) -> vectorcraft_render::RenderOptions {
-    let opts = vectorcraft_render::RenderOptions { outline: key.outline, background: None, artboards: false, ..Default::default() };
+    let opts = vectorcraft_render::RenderOptions {
+        outline: key.outline && !key.peek,
+        hidden: key.hidden.iter().map(|id| vectorcraft_doc::NodeId(*id)).collect(),
+        // Reference peek: the template layers draw undimmed, with only their own art.
+        dim_templates: !key.peek,
+        background: None,
+        artboards: false,
+        ..Default::default()
+    };
     vectorcraft_render::RenderOptions {
         proof: vectorcraft_render::proof::active_proof(),
         color_single_plate: vectorcraft_render::proof::color_single_plate(),
         overprint_preview: vectorcraft_render::proof::overprint_preview_on(),
         trim: app.ui.view.trim_view,
-        hide_templates: !app.ui.view.templates,
-        hide_guides: !app.ui.view.guides_shown(),
+        hide_templates: !app.ui.view.templates && !key.peek,
+        hide_guides: !app.ui.view.guides_shown() || key.peek,
         tile_edge: vectorcraft_color::Color::from_hex(&app.session.prefs.pattern_tile_edge_color).map_or(opts.tile_edge, |c| {
             let [r, g, b, _] = c.to_rgba8(1.0);
             [r, g, b]
@@ -1587,7 +1632,7 @@ pub(super) fn frame_options(
         trace_source: key.trace_source.clone(),
         smooth_images,
         // Isolation mode: the art around the isolated group or layer is dimmed (#833).
-        isolated: key.isolated.map(vectorcraft_doc::NodeId),
+        isolated: if key.peek { None } else { key.isolated.map(vectorcraft_doc::NodeId) },
         // Images far smaller on screen than they are sample their mip levels (#1244).
         image_mips: true,
         // An image whose pixels can't be decoded shows as a crossed box, and the status message
@@ -1621,7 +1666,7 @@ pub(super) fn sample_color(app: &mut VectorcraftApp, ui: &Ui, view: &CanvasView,
     let ppp = frame_ppp(view.rect.size(), ppp, max_side);
     let (w, h) = frame_size(view.rect.size(), ppp);
     let smooth = smooth_images(&app.session.prefs, pixel.is_some());
-    let key = cache_key(app, ui.ctx(), st, env.tokens.tokens(), view, (w, h, ppp), (pixel, smooth, [0; 3], 0));
+    let key = cache_key(app, ui.ctx(), st, env.tokens.tokens(), view, (w, h, ppp), (pixel, smooth, [0; 3], 0, false));
     let opts = frame_options(app, &key, st.shown_mask(), smooth);
     let (w, h, matrix) = frame_view(pixel, (w, h), view, ppp);
     let point = matrix * at;

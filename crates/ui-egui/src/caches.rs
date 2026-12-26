@@ -622,6 +622,9 @@ pub struct CacheKey {
     pub trim: bool,
     /// View › Hide Template: template layers left out ([`vectorcraft_render::RenderOptions::hide_templates`]).
     pub templates: bool,
+    /// `~` (Backtick) is held: only template layers draw, undimmed and in Preview, hiding the art
+    /// around them ([`vectorcraft_render::RenderOptions::dim_templates`]).
+    pub peek: bool,
     /// View › Show/Hide Guides: whether guide paths are visible in the artwork raster.
     pub guides: bool,
     pub ppp: f32,

@@ -20,7 +20,7 @@ use vectorcraft_render::effects::stroke::with_trim_inner_lobes;
 
 use super::BodyKind;
 use super::raster::{
-    backdrop, cache_key, followed_keys, frame_options, frame_ppp, frame_view, pixel_region, placed_key, smooth_images, snapped_rect,
+    backdrop, cache_key, followed_keys, frame_options, frame_ppp, frame_view, peeking, pixel_region, placed_key, smooth_images, snapped_rect,
 };
 use crate::doc_windows::Win;
 use crate::ink_retry::InkRetry;
@@ -169,11 +169,13 @@ impl PaneSource {
         let smooth_images = smooth_images(&app.session.prefs, pixel.is_some());
         let followed = followed_keys(&mut app.canvas, &app.session, st);
         let placed = placed_key(&mut app.canvas.placed_keys, &app.session, st);
-        let mut cache = cache_key(app, ctx, st, env.tokens.tokens(), cv, (pw, ph, ppp), (pixel, smooth_images, followed, placed));
+        let peek = peeking(app, ctx, Some(w));
+        let mut cache = cache_key(app, ctx, st, env.tokens.tokens(), cv, (pw, ph, ppp), (pixel, smooth_images, followed, placed, peek));
         // The current document's drag and Image Trace hold are not this document's, and this view has
         // its own Outline or Preview.
-        (cache.dragging, cache.trace_source, cache.outline) = (false, None, v.outline);
-        cache.backdrop = backdrop(app, st, v.outline);
+        (cache.dragging, cache.trace_source) = (false, None);
+        cache.outline = v.outline && !cache.peek;
+        cache.backdrop = backdrop(app, st, cache.outline);
         let opts = frame_options(app, &cache, st.shown_mask(), smooth_images);
         let (fw, fh, view) = frame_view(pixel, (pw, ph), cv, ppp);
         let on_screen = match pixel {

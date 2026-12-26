@@ -93,6 +93,12 @@ pub struct HitOptions {
     pub erases_below: bool,
     /// Omit template layers from the point hit walk when the view hides them.
     pub hide_templates: bool,
+    /// Only art inside template layers is hittable; layers are still walked to reach nested
+    /// template layers. The Gradient tool's reference sampler sets this so it reads template
+    /// layers alone, whatever the view, layer locks or a layer's Preview say.
+    pub template_only: bool,
+    /// With [`Self::template_only`]: the walk is inside a template layer already.
+    pub under_template: bool,
     /// "Type Object Selection by Path Only" preference: type is picked on its type path only
     /// (point type's baseline, area type's frame, type on a path's path), not anywhere in its
     /// bounds.
@@ -131,6 +137,8 @@ impl Default for HitOptions {
             hides_below: false,
             erases_below: false,
             hide_templates: false,
+            template_only: false,
+            under_template: false,
             type_path_only: false,
             skip_guides: false,
             clip_outlines: false,
@@ -149,7 +157,11 @@ impl HitOptions {
         } else {
             !self.painted_coverage || n.opacity > 0.0
         };
-        n.visible && paints && !(editable_only && n.locked) && !((editable_only || self.hide_templates) && n.is_template())
+        n.visible
+            && paints
+            && !(editable_only && n.locked)
+            && !((editable_only || self.hide_templates) && n.is_template())
+            && (!self.template_only || self.under_template || n.is_template() || n.is_layer())
     }
 
     fn hits_fill(self, appearance: &crate::Appearance) -> bool {
@@ -187,7 +199,8 @@ impl HitOptions {
     fn inside(self, n: &Node) -> Self {
         let painted = self.painted_coverage && n.is_template();
         let outline = !painted && (self.outline || !self.ignore_layer_preview && previews_off(n));
-        Self { outline, erases_below: self.erases_below || self.hides_below && AroundHidden::erases(n.id), ..self }
+        let under_template = self.under_template || n.is_template();
+        Self { outline, erases_below: self.erases_below || self.hides_below && AroundHidden::erases(n.id), under_template, ..self }
     }
 }
 
@@ -1515,7 +1528,8 @@ pub fn hit_test_fill(doc: &Document, p: Point, opt: HitOptions) -> Option<Hit> {
 }
 
 /// Topmost visible art for read-only sampling, including locked objects and art outside the
-/// editing scope. Template layers participate unless [`HitOptions::hide_templates`] is set.
+/// editing scope. Template layers participate unless [`HitOptions::hide_templates`] is set;
+/// [`HitOptions::template_only`] takes template layers alone.
 pub fn hit_test_visible(doc: &Document, p: Point, opt: HitOptions) -> Option<Hit> {
     hit_test_skipping(doc, p, opt, &|_| false, false)
 }
@@ -3889,7 +3903,10 @@ fn hit_children(
     editable_only: bool,
 ) -> Option<Hit> {
     let children = parent.children()?;
-    let clip_at = parent.clipping_path_index();
+    // A template-only walk looks inside template layers alone: art, masks and own fills outside them
+    // are left out, while their sublayers are still walked for nested template layers.
+    let in_template = !opt.template_only || opt.under_template;
+    let clip_at = parent.clipping_path_index().filter(|_| in_template);
     let clip = clip_at.and_then(|k| children.get(k).map(|c| (k, c)));
     // A template layer keeps its masks in Outline view ([`MasksKept`]).
     let _kept = MasksKept::enter(parent, opt.ignore_layer_preview);
@@ -3897,9 +3914,9 @@ fn hit_children(
     // hit what it holds outside its clipping mask too.
     let edited = clip.is_some() && opt.clip_outlines && editable_only && edits_inside(parent, opt.scope);
     // A group, layer or live object whose own geometry effects reshape what it holds hits where that
-    // art is drawn.
+    // art is drawn; a template-only walk outside template layers draws no art here.
     let near = |b: Rect| b.inflate(opt.tol, opt.tol).contains(p);
-    let art = if edited || edits_sources(parent, opt.scope) { None } else { drawn_art_near(symbols, parent, opt.outline, near) };
+    let art = if edited || !in_template || edits_sources(parent, opt.scope) { None } else { drawn_art_near(symbols, parent, opt.outline, near) };
     if let Some((k, clip)) = clip {
         // The clipping mask's outline first, where it is drawn.
         let drawn_clip = art.as_deref().and_then(|a| a.first()).and_then(|a| a.clipping_path());
@@ -3938,7 +3955,7 @@ fn hit_children(
         let leaf = steps.last().map_or(clip.id, |(_, id)| *id);
         return Some(Hit { leaf, ancestry: chain.clone(), kind: HitKind::Stroke, contents_of: None, layers: 1 });
     }
-    let area = compound_area(symbols, parent, opt);
+    let area = if in_template { compound_area(symbols, parent, opt) } else { None };
     if area.as_deref().is_some_and(|art| !area_hits(art, p, opt, symbols)) {
         return None;
     }
@@ -3992,6 +4009,9 @@ fn hit_children(
 /// ([`HitOptions::hides_with`]) does so in each of them. A fill with effects hides by its own shapes,
 /// in a clip group or a clipping layer only inside its clipping path.
 fn own_fill_hit(n: &Node, p: Point, opt: HitOptions, symbols: &SymbolBoxes) -> Option<HitKind> {
+    if opt.template_only && !opt.under_template {
+        return None;
+    }
     let container = matches!(n.kind, NodeKind::Group { .. } | NodeKind::Layer { .. }) && !n.is_compound_shape() && n.extras().shaper.is_none();
     if !opt.hides_below || opt.outline || opt.path_only || !container || !opt.own_fill_may_hide(&n.appearance) || AroundHidden::holds(n.id) {
         return None;

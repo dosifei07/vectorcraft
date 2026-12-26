@@ -965,6 +965,7 @@ impl Session {
             appearance_item: self.appearance_item(),
             constrain_angle: self.prefs.constrain_angle,
             keyboard_increment: self.prefs.keyboard_increment,
+            recent_reference_colors: &self.prefs.recent_reference_colors.colors,
             freeform_point: if self.tool.id() == "eyedropper" { self.pick_freeform_point() } else { self.selected_freeform_point() },
             raster_sample: self.prefs.eyedropper.sample_size,
             preview_bounds: self.prefs.use_preview_bounds,

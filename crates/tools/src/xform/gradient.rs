@@ -852,7 +852,7 @@ impl Tool for GradientTool {
         match (ev.kind, &mut self.free) {
             (PointerKind::Down, _) => {
                 if let Some(a) = FreeformAnnotator::of(cx) {
-                    let (out, g) = freeform::press(cx, &a, &self.lines, ev.pos);
+                    let (out, g) = freeform::press(cx, &a, &self.lines, ev.pos, ev.mods);
                     self.free = Some(g);
                     return out;
                 }
@@ -922,7 +922,7 @@ impl Tool for GradientTool {
             return vec![];
         }
         if let Some(a) = FreeformAnnotator::of(cx) {
-            return freeform::key(cx, &a, &mut self.lines, key);
+            return freeform::key(cx, &a, &mut self.lines, key, mods);
         }
         let (Some(a), Some(i)) = (Annotator::of(cx), cx.gradient_stop) else { return vec![] };
         let stops = &a.gradient.stops;

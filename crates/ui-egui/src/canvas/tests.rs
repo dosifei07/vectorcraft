@@ -2940,6 +2940,64 @@ fn hide_template_leaves_template_layers_off_the_canvas() {
     assert_eq!(painted(&mut app), Some(shown), "Show Template draws it again as before");
 }
 
+/// `~` (Backtick) held on the canvas peeks at the reference image: only template layers draw, in
+/// Preview and undimmed, whatever Hide Template or Outline says; releasing it restores the view.
+#[test]
+fn holding_backtick_peeks_at_the_template_layers_alone() {
+    let mut app = VectorcraftApp::new(Session::new(), Default::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.canvas.worker_started = true; // render on this thread
+    let art = app.run("shape.rectangle", json!({"x": 50, "y": 50, "width": 100, "height": 100})).unwrap()["id"].as_u64().unwrap();
+    let layer = app.run("layer.new", json!({})).unwrap()["id"].as_u64().unwrap();
+    let reference = app.run("shape.rectangle", json!({"x": 200, "y": 100, "width": 80, "height": 80})).unwrap()["id"].as_u64().unwrap();
+    app.run("layer.template", json!({"ids": [layer], "on": true})).unwrap();
+    app.run("select.none", json!({})).unwrap();
+    let ctx = crate::testing::ui_context();
+    app.ui_ctx = Some(ctx.clone());
+    let backtick =
+        |pressed| egui::Event::Key { key: egui::Key::Backtick, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    // The frame's upload of the art's texture, how many pixels of it are painted; None when it
+    // was not re-rendered.
+    let painted = |app: &mut VectorcraftApp, events: Vec<egui::Event>| -> Option<usize> {
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| show(app, ui));
+        let art_texture = app.canvas.texture.as_ref().unwrap().id();
+        let n = out.textures_delta.set.iter().find(|e| e.0.eq(&art_texture)).and_then(|e| e.1.last()).map(|d| {
+            let egui::ImageData::Color(img) = &d.image;
+            img.pixels.iter().filter(|c| c.a() != 0).count()
+        });
+        out.textures_delta.clear();
+        n
+    };
+    let both = painted(&mut app, vec![]).expect("the first frame renders the art");
+    assert!(both > 1000, "the art and the template draw: {both} pixels");
+    assert!(!app.canvas.key.as_ref().unwrap().peek);
+    // Holding `~` hides the art and draws the template layer alone.
+    let peeked = painted(&mut app, vec![backtick(true)]).expect("holding `~` renders again");
+    let key = app.canvas.key.clone().unwrap();
+    assert!(key.peek);
+    assert!(peeked > 0 && peeked < both, "only the template layer draws: {peeked} of {both} pixels");
+    assert!(key.hidden.contains(&art) && !key.hidden.contains(&layer) && !key.hidden.contains(&reference), "{:?}", key.hidden);
+    let opts = super::raster::frame_options(&app, &key, None, true);
+    assert!(!opts.dim_templates && !opts.hide_templates && !opts.outline, "the template draws undimmed in Preview");
+    assert!(opts.hidden.contains(&vectorcraft_doc::NodeId(art)));
+    // The frame holds while the key stays down.
+    assert!(painted(&mut app, vec![]).is_none(), "nothing changed: no re-render");
+    // In Outline view and with Hide Template, the peek still draws the template in Preview.
+    app.run("view.outline", json!({})).unwrap();
+    app.run("view.template", json!({})).unwrap();
+    let _ = painted(&mut app, vec![backtick(true)]);
+    let key = app.canvas.key.clone().unwrap();
+    assert!(key.peek && !key.outline && !key.templates);
+    let opts = super::raster::frame_options(&app, &key, None, true);
+    assert!(!opts.outline && !opts.dim_templates && !opts.hide_templates, "peek keeps Preview and ignores Hide Template");
+    // Releasing `~` returns to the Outline view with the template hidden.
+    let restored = painted(&mut app, vec![backtick(false)]).expect("releasing `~` re-renders");
+    assert!(restored > 0, "the art draws again in Outline");
+    let key = app.canvas.key.clone().unwrap();
+    assert!(!key.peek && key.outline && key.hidden.is_empty() && !key.templates);
+}
+
 /// General › Anti-aliased Artwork (#394): on (the default), the art's edges are smoothed on
 /// screen; off, every pixel is either painted or not, and turning it either way re-renders.
 #[test]

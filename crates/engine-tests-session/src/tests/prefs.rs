@@ -8,6 +8,24 @@ use crate::cmd::prefscmds::{PREF_CATEGORIES, PREF_GROUPS, PREF_SPECS, PREFS_FORM
 use crate::*;
 
 #[test]
+fn recent_reference_colors_keeps_the_newest_eight_valid_colors() {
+    let mut s = Session::new();
+    assert_eq!(s.execute("prefs.get", &json!({"key": "recentReferenceColors"})).unwrap(), json!({"colors": []}));
+    let mut input: Vec<String> = (0..10).map(|i| format!("#{:02X}0000", i + 16)).collect();
+    input.push(input[0].clone());
+    set_pref(&mut s, "recentReferenceColors", json!({"colors": input}));
+    let got = s.execute("prefs.get", &json!({"key": "recentReferenceColors"})).unwrap();
+    assert_eq!(got, json!({"colors": ["#100000", "#110000", "#120000", "#130000", "#140000", "#150000", "#160000", "#170000"]}));
+    let saved: Prefs = serde_json::from_value(s.prefs.to_json()).unwrap();
+    assert_eq!(
+        saved.recent_reference_colors.colors,
+        got["colors"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    );
+    assert!(s.execute("prefs.set", &json!({"key": "recentReferenceColors", "value": {"colors": ["not a color"]}})).is_err());
+    assert_eq!(s.execute("prefs.get", &json!({"key": "recentReferenceColors"})).unwrap(), got, "a refused value changes nothing");
+}
+
+#[test]
 fn keep_drawing_tool_during_selection_hold_defaults_off_and_round_trips() {
     let key = "keepDrawingToolDuringSelectionHold";
     let legacy: Prefs = serde_json::from_value(json!({"ctrlClickSelectsBehind": false})).unwrap();

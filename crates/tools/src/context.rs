@@ -323,6 +323,9 @@ pub struct ToolContext<'a> {
     pub constrain_angle: f64,
     /// General → Keyboard Increment: arrow-key nudges in document units (Shift multiplies by 10).
     pub keyboard_increment: f64,
+    /// Recent colors sampled from the reference image (`#rrggbb`, newest first, at most eight),
+    /// kept with the preferences (`recentReferenceColors`).
+    pub recent_reference_colors: &'a [String],
     /// The selected freeform gradient point (`paint.freeform.selectPoint`), marked on the
     /// freeform annotator.
     pub freeform_point: Option<usize>,
@@ -706,6 +709,8 @@ impl ToolContext<'_> {
             hides_below: false,
             erases_below: false,
             hide_templates: false,
+            template_only: false,
+            under_template: false,
             type_path_only: self.type_path_only,
             scope: self.isolation,
             skip_guides: !self.guides,

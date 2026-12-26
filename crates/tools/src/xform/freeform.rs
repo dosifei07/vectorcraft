@@ -19,7 +19,7 @@ use vectorcraft_color::{Color, Freeform, FreeformMode, FreeformPoint};
 use vectorcraft_doc::NodeId;
 use vectorcraft_doc::hit::{HitOptions, hit_test_visible_skipping};
 
-use crate::{Action, Cursor, Overlay, ToolContext, ToolKey};
+use crate::{Action, Cursor, Mods, Overlay, ToolContext, ToolKey};
 
 const LINE: [u8; 3] = [0x20, 0x20, 0x20];
 /// Hit radius of a point's chip and of a line, screen pixels.
@@ -250,6 +250,10 @@ pub(super) struct Gesture {
     /// A dragged point is out of the object (releasing removes it); `left`: it has been.
     out: bool,
     left: bool,
+    /// Alt (Option) was held at the press: sample the reference image.
+    alt: bool,
+    /// Shift was held at the press (with Alt, recolor the clicked point).
+    shift: bool,
 }
 
 impl Gesture {
@@ -288,6 +292,29 @@ fn on_press_proxy(cx: &ToolContext, g: &Gesture, mut params: Value) -> Value {
 
 fn select(i: Option<usize>) -> Action {
     Action::Exec("paint.freeform.selectPoint".into(), json!({ "index": i }))
+}
+
+/// Arrow-key nudge of the selected freeform point: one document unit, ten with Shift.
+fn nudge(key: ToolKey, mods: Mods) -> Option<(f64, f64)> {
+    let step = if mods.shift { 10.0 } else { 1.0 };
+    match key {
+        ToolKey::Left => Some((-step, 0.0)),
+        ToolKey::Right => Some((step, 0.0)),
+        ToolKey::Up => Some((0.0, -step)),
+        ToolKey::Down => Some((0.0, step)),
+        _ => None,
+    }
+}
+
+/// A color sampled from the reference image joins the recent reference colors
+/// (`recentReferenceColors`), newest first, at most eight.
+fn remember_sample(cx: &ToolContext, color: vectorcraft_color::Color) -> Action {
+    let hex = color.to_hex();
+    let mut colors = cx.recent_reference_colors.to_vec();
+    colors.retain(|c| c != &hex);
+    colors.insert(0, hex);
+    colors.truncate(8);
+    Action::Exec("prefs.set".into(), json!({ "key": "recentReferenceColors", "value": { "colors": colors } }))
 }
 
 /// Restore a point on the same frame and row after a preview removes it.
@@ -367,7 +394,7 @@ fn on_object(cx: &ToolContext, id: NodeId, p: Point) -> bool {
     hit_test_visible_skipping(cx.doc, p, opt, &|n| !keep.contains(&n)).is_some_and(|h| h.leaf == id || h.ancestry.contains(&id))
 }
 
-pub(super) fn press(cx: &ToolContext, a: &Annotator, lines: &Lines, p: Point) -> (Vec<Action>, Gesture) {
+pub(super) fn press(cx: &ToolContext, a: &Annotator, lines: &Lines, p: Point, mods: Mods) -> (Vec<Action>, Gesture) {
     let mut out = vec![];
     let grab = if let Some(i) = a.point_at(cx, p) {
         if cx.freeform_point != Some(i) {
@@ -438,6 +465,8 @@ pub(super) fn press(cx: &ToolContext, a: &Annotator, lines: &Lines, p: Point) ->
             began: false,
             out: false,
             left: false,
+            alt: mods.alt,
+            shift: mods.shift,
         },
     )
 }
@@ -507,7 +536,13 @@ pub(super) fn release(cx: &ToolContext, g: Gesture, lines: &mut Lines) -> Vec<Ac
         // point joins the open line to it; the line continues from the clicked point. Escape
         // while the button is held ended the line: the release joins nothing and leaves it
         // closed.
-        Grab::Point(_) => {
+        Grab::Point(i) => {
+            // Shift+Alt-click recolors the clicked point from the reference image.
+            if g.alt && g.shift {
+                let Some(color) = super::eyedropper::sample_template_color_at(cx, g.at) else { return vec![] };
+                let params = on_press_proxy(cx, &g, json!({ "index": i, "color": color.to_hex() }));
+                return vec![Action::Exec("paint.freeform.setPoint".into(), params), remember_sample(cx, color)];
+            }
             if let Some(j) = g.join {
                 if !lines.open {
                     return vec![];
@@ -540,25 +575,33 @@ pub(super) fn release(cx: &ToolContext, g: Gesture, lines: &mut Lines) -> Vec<Ac
         Grab::Add => {
             let at = json!([g.at.x, g.at.y]);
             // Points mode, or Escape while the button was held (ending the open line): the
-            // point is added unjoined and the line stays closed.
-            if g.mode != FreeformMode::Lines || (g.was_open && !lines.open) {
+            // point is added unjoined and the line stays closed. The first click of a line also
+            // starts one; later clicks join the active line.
+            let (join, line) = if g.mode != FreeformMode::Lines || (g.was_open && !lines.open) {
                 lines.close();
-                let params = on_press_proxy(cx, &g, json!({ "at": at, "line": false }));
-                return vec![Action::Exec("paint.freeform.addPoint".into(), params)];
-            }
-            let Some(j) = g.add_join else {
-                // The first click of a line: the new point starts one.
+                (false, None)
+            } else if let Some(j) = g.add_join {
+                lines.restart(Some(j.next));
+                (true, j.line)
+            } else {
                 lines.restart(None);
-                let params = on_press_proxy(cx, &g, json!({ "at": at, "line": false }));
-                return vec![Action::Exec("paint.freeform.addPoint".into(), params)];
+                (false, None)
             };
-            let mut params = json!({ "at": at, "line": true });
-            if let Some(l) = j.line {
+            let mut params = json!({ "at": at, "line": join });
+            if let Some(l) = line {
                 params["lineIndex"] = json!(l);
             }
+            // Alt-click adds the point with the reference image's color under the cursor; with no
+            // reference there, the point takes the gradient's current color as any new point does.
+            let sampled = g.alt.then(|| super::eyedropper::sample_template_color_at(cx, g.at)).flatten();
+            let mut out = Vec::new();
+            if let Some(color) = sampled {
+                params["color"] = json!(color.to_hex());
+                out.push(remember_sample(cx, color));
+            }
             let params = on_press_proxy(cx, &g, params);
-            lines.restart(Some(j.next));
-            vec![Action::Exec("paint.freeform.addPoint".into(), params)]
+            out.insert(0, Action::Exec("paint.freeform.addPoint".into(), params));
+            out
         }
         Grab::Clear => {
             lines.close();
@@ -597,18 +640,25 @@ pub(super) fn hover(cx: &ToolContext, lines: &mut Lines, p: Point) {
 }
 
 /// Delete / Backspace remove the selected point (never the last one); Escape ends the line being
-/// drawn.
+/// drawn; the arrow keys nudge the selected point.
 pub(super) fn claims_key(cx: &ToolContext, a: &Annotator, lines: &Lines, key: ToolKey) -> bool {
     match key {
         ToolKey::Delete | ToolKey::Backspace => a.selected(cx).is_some() && a.freeform.points.len() > 1,
         ToolKey::Escape => a.line_open(cx, lines).is_some(),
+        ToolKey::Left | ToolKey::Right | ToolKey::Up | ToolKey::Down => a.selected(cx).is_some(),
         _ => false,
     }
 }
 
-pub(super) fn key(cx: &ToolContext, a: &Annotator, lines: &mut Lines, key: ToolKey) -> Vec<Action> {
+pub(super) fn key(cx: &ToolContext, a: &Annotator, lines: &mut Lines, key: ToolKey, mods: Mods) -> Vec<Action> {
     if !claims_key(cx, a, lines, key) {
         return vec![];
+    }
+    if let Some((dx, dy)) = nudge(key, mods) {
+        let Some(i) = a.selected(cx) else { return vec![] };
+        let at = a.freeform.points[i].at;
+        let params = on_proxy(cx, a.id, a.item, json!({ "index": i, "at": [at.x + dx, at.y + dy] }));
+        return vec![Action::Exec("paint.freeform.setPoint".into(), params)];
     }
     if key == ToolKey::Escape {
         lines.close();
@@ -1439,7 +1489,7 @@ mod tests {
             let paint = paint();
             let cx = cx(&d, &selection, &paint);
             let a = Annotator::of(&cx).unwrap();
-            let (_, mut g) = press(&cx, &a, &Lines::default(), Point::new(120.0, 120.0));
+            let (_, mut g) = press(&cx, &a, &Lines::default(), Point::new(120.0, 120.0), Mods::default());
             let actions = drag(&cx, &mut g, Point::new(150.0, 95.0));
             assert!(!g.out, "painted stroke retains a point outside the fill");
             assert!(actions.iter().any(|a| matches!(a, Action::Preview(cmd,p) if cmd == "paint.freeform.setPoint" && p["typePath"] == id.0)));
@@ -1514,13 +1564,102 @@ mod tests {
         let mut cx = cx(&d, &selection, &p);
         let a = Annotator::of(&cx).unwrap();
         let mut lines = Lines::default();
-        assert!(key(&cx, &a, &mut lines, ToolKey::Delete).is_empty());
+        assert!(key(&cx, &a, &mut lines, ToolKey::Delete, Mods::default()).is_empty());
         cx.freeform_point = Some(0);
         for k in [ToolKey::Delete, ToolKey::Backspace] {
             assert_eq!(
-                key(&cx, &a, &mut lines, k),
+                key(&cx, &a, &mut lines, k, Mods::default()),
                 vec![Action::Exec("paint.freeform.deletePoint".into(), json!({"index": 0, "stroke": false, "typePath": id.0, "item": null}))]
             );
+        }
+    }
+
+    /// A layer with one filled rectangle, at the top of the document.
+    fn add_layer_with_rect(d: &mut Document, template: bool, r: craft_geom::Rect, color: vectorcraft_color::Color) {
+        let layer = d.alloc_id();
+        let id = d.alloc_id();
+        let mut node = vectorcraft_doc::Node::path(id, craft_geom::shapes::rectangle(r), vectorcraft_doc::Appearance::default_art());
+        node.appearance.set_fill(Paint::solid(color));
+        let mut layer_node = vectorcraft_doc::Node::layer(layer, if template { "Reference" } else { "Art" }, vectorcraft_doc::LayerColor::Preset(0));
+        if let vectorcraft_doc::NodeKind::Layer { template: t, .. } = &mut layer_node.kind {
+            *t = template;
+        }
+        d.insert(None, 0, layer_node).unwrap();
+        d.insert(Some(layer), 0, node).unwrap();
+    }
+
+    #[test]
+    fn alt_click_samples_the_reference_image_and_shift_alt_recolors_a_point() {
+        let (mut d, s) = doc(FreeformMode::Points);
+        let blue = vectorcraft_color::Color::from_hex("#3366cc").unwrap();
+        let green = vectorcraft_color::Color::from_hex("#00aa00").unwrap();
+        // The template layer under user art that covers the same place.
+        add_layer_with_rect(&mut d, true, craft_geom::Rect::new(110.0, 110.0, 170.0, 160.0), blue);
+        add_layer_with_rect(&mut d, false, craft_geom::Rect::new(100.0, 100.0, 200.0, 200.0), green);
+        let p = paint();
+        let existing = ["#112233".to_string(), "#3366cc".to_string()];
+        let mut cx = cx(&d, &s, &p);
+        cx.freeform_point = Some(2);
+        let mut t = GradientTool::default();
+        let click_mods = |cx: &ToolContext, t: &mut GradientTool, x: f64, y: f64, mods: Mods| {
+            let mut down = ev(PointerKind::Down, x, y);
+            down.mods = mods;
+            let mut up = ev(PointerKind::Up, x, y);
+            up.mods = mods;
+            let mut a = t.pointer(cx, &down);
+            a.extend(t.pointer(cx, &up));
+            a
+        };
+        let alt = Mods { alt: true, ..Default::default() };
+        // Alt-click on the template image adds the point with the sampled color, not the user
+        // art's green, and remembers the color.
+        assert_eq!(
+            click_mods(&cx, &mut t, 140.0, 150.0, alt),
+            vec![
+                Action::Exec("paint.freeform.addPoint".into(), json!({"at": [140.0, 150.0], "line": false, "color": "#3366cc", "stroke": false})),
+                Action::Exec("prefs.set".into(), json!({"key": "recentReferenceColors", "value": {"colors": ["#3366cc"]}})),
+            ]
+        );
+        // With no template there, the point takes the gradient's current color as any new point.
+        assert_eq!(
+            click_mods(&cx, &mut t, 190.0, 190.0, alt),
+            vec![Action::Exec("paint.freeform.addPoint".into(), json!({"at": [190.0, 190.0], "line": false, "stroke": false}))]
+        );
+        // Without Alt, the same click does not sample the template.
+        assert_eq!(
+            click_mods(&cx, &mut t, 140.0, 150.0, Mods::default()),
+            vec![Action::Exec("paint.freeform.addPoint".into(), json!({"at": [140.0, 150.0], "line": false, "stroke": false}))]
+        );
+        // Shift+Alt-click recolors the clicked point from the template image; the newest color
+        // comes first in the recent colors.
+        cx.recent_reference_colors = &existing;
+        cx.freeform_point = Some(0);
+        let recolor = Mods { alt: true, shift: true, ..Default::default() };
+        assert_eq!(
+            click_mods(&cx, &mut t, 120.0, 120.0, recolor),
+            vec![
+                Action::Exec("paint.freeform.setPoint".into(), json!({"index": 0, "color": "#3366cc", "stroke": false})),
+                Action::Exec("prefs.set".into(), json!({"key": "recentReferenceColors", "value": {"colors": ["#3366cc", "#112233"]}})),
+            ]
+        );
+    }
+
+    #[test]
+    fn arrow_keys_nudge_the_selected_point() {
+        let (d, s) = doc(FreeformMode::Points);
+        let p = paint();
+        let mut cx = cx(&d, &s, &p);
+        let mut t = GradientTool::default();
+        for key in [ToolKey::Left, ToolKey::Right, ToolKey::Up, ToolKey::Down] {
+            assert!(!t.claims_key(&cx, key), "no selected point: {key:?} is the selection's");
+        }
+        cx.freeform_point = Some(1);
+        let shift = Mods { shift: true, ..Default::default() };
+        for (key, dx, dy) in [(ToolKey::Left, -1.0, 0.0), (ToolKey::Right, 1.0, 0.0), (ToolKey::Up, 0.0, -1.0), (ToolKey::Down, 0.0, 1.0)] {
+            assert!(t.claims_key(&cx, key));
+            let set = |x: f64, y: f64| Action::Exec("paint.freeform.setPoint".into(), json!({"index": 1, "at": [x, y], "stroke": false}));
+            assert_eq!(t.key(&cx, key, Mods::default()), vec![set(180.0 + dx, 120.0 + dy)], "{key:?}");
+            assert_eq!(t.key(&cx, key, shift), vec![set(180.0 + dx * 10.0, 120.0 + dy * 10.0)], "Shift-{key:?}");
         }
     }
 }

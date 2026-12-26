@@ -3214,6 +3214,8 @@ const SELECTING: HitOptions = HitOptions {
     hides_below: false,
     erases_below: false,
     hide_templates: false,
+    template_only: false,
+    under_template: false,
     type_path_only: false,
     skip_guides: false,
     clip_outlines: true,

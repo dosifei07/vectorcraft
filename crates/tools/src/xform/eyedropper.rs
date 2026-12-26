@@ -383,15 +383,48 @@ impl PointSample {
     }
 }
 
+/// The color of the template (reference) image art under `p`, from template layers alone: view
+/// settings, locked layers and layer previews do not hide it, and art outside template layers is
+/// not sampled. `None` when no template art covers `p`.
+pub(crate) fn sample_template_color_at(cx: &ToolContext, p: Point) -> Option<Color> {
+    let opts = HitOptions {
+        outline: false,
+        path_only: false,
+        type_path_only: false,
+        fill_only: false,
+        clip_outlines: false,
+        painted_live_art_only: false,
+        painted_coverage: false,
+        hides_below: false,
+        erases_below: false,
+        ignore_layer_preview: true,
+        unfilled_interiors: false,
+        scope: None,
+        hide_templates: false,
+        template_only: true,
+        under_template: false,
+        tol: 0.0,
+        ..sample_options(cx)
+    };
+    match sample_under_opts(cx, p, true, MAX_WORK, opts) {
+        PointSample::Color(color, _) => Some(color),
+        PointSample::Empty | PointSample::Unavailable | PointSample::NoMemory => None,
+    }
+}
+
 /// The color [`sample_into`] samples with the object of the document that gives it: the object hit, the
 /// blend or envelope whose art is sampled, or an object below them that was passed over to.
 /// Each sample records newly reached placed documents. Resolve them and sample again within one
 /// shared work budget, using cached art on hover or reading linked files on a click.
 /// Failed lookups are retained within their source document and effective read mode.
-fn sample_under(cx: &ToolContext, p: Point, read_files: bool, mut work: usize) -> PointSample {
+fn sample_under(cx: &ToolContext, p: Point, read_files: bool, work: usize) -> PointSample {
+    sample_under_opts(cx, p, read_files, work, sample_options(cx))
+}
+
+fn sample_under_opts(cx: &ToolContext, p: Point, read_files: bool, mut work: usize, opts: HitOptions) -> PointSample {
     // The colors on the canvas, where Don't Fill Open Paths hides some fills.
     let drawn = cx.doc.with_open_fills_hidden();
-    let (doc, opts, raster_sample) = (&*drawn, sample_options(cx), cx.raster_sample);
+    let (doc, raster_sample) = (&*drawn, cx.raster_sample);
     // The sampler thread otherwise cannot see the caller's scoped stroke trimming setting.
     let trim = trims_inner_lobes();
     // Reads retain their source documents for the entire sample, keeping these identities stable.

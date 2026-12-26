@@ -46,6 +46,52 @@ fn language_tag<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<S
     Ok(tag.or_else(|| vectorcraft_doc::setup::LANGUAGES.first().map(|(_, t, _)| *t)).unwrap_or_default().to_string())
 }
 
+/// The colors the Gradient tool last sampled from a reference (template) image, stored in the
+/// preferences as the `recentReferenceColors` group.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RecentReferenceColors {
+    /// Colors as `#rrggbb`, newest first; at most [`RecentReferenceColors::MAX`].
+    pub colors: Vec<String>,
+}
+
+impl RecentReferenceColors {
+    /// How many sampled colors are kept.
+    pub const MAX: usize = 8;
+
+    /// These colors with `p` (`{colors: [...]}`) applied. Each color is a hex string, normalized to
+    /// `#rrggbb`; duplicates are dropped and only the newest [`Self::MAX`] are kept.
+    pub fn merged(&self, p: &Value) -> std::result::Result<Self, String> {
+        let Some(o) = p.as_object() else {
+            return Err("`recentReferenceColors` must be an object".to_owned());
+        };
+        if let Some(k) = o.keys().find(|k| k.as_str() != "colors") {
+            return Err(format!("unknown option `recentReferenceColors.{k}`"));
+        }
+        let Some(list) = o.get("colors").filter(|v| !v.is_null()) else {
+            return Ok(self.clone());
+        };
+        let Some(items) = list.as_array() else {
+            return Err("`recentReferenceColors.colors` must be an array of hex colors".to_owned());
+        };
+        let mut colors: Vec<String> = Vec::new();
+        for item in items {
+            let Some(s) = item.as_str() else {
+                return Err("`recentReferenceColors.colors` must be an array of hex colors".to_owned());
+            };
+            let Some(color) = Color::from_hex(s) else {
+                return Err(format!("`{s}` is not a color (use #rrggbb)"));
+            };
+            let hex = color.to_hex();
+            if !colors.contains(&hex) {
+                colors.push(hex);
+            }
+        }
+        colors.truncate(Self::MAX);
+        Ok(Self { colors })
+    }
+}
+
 /// Application preferences (Edit → Preferences). Every field is reachable through `prefs.get` /
 /// `prefs.set {key, value}` (camelCase keys, validated against [`cmd::prefscmds::PREF_SPECS`]).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -669,6 +715,10 @@ pub struct Prefs {
     /// Pixel Snapping Options: whether View › Snap to Pixel snaps drawing, moving and scaling
     /// (`view.snapToPixel.options`; a preference group, see [`cmd::prefscmds::PREF_GROUPS`]).
     pub pixel_snap: vectorcraft_tools::PixelSnap,
+    /// The colors the Gradient tool last sampled from a reference (template) image, newest first,
+    /// at most eight (`recentReferenceColors`; a preference group, see
+    /// [`cmd::prefscmds::PREF_GROUPS`]).
+    pub recent_reference_colors: RecentReferenceColors,
     /// Edit → Transparency Flattener Presets: the user's presets (the built-in ones aren't stored).
     /// Not a `prefs.set` key or group (resetting the preferences keeps them): `flattener.presets.*`
     /// edit it.
@@ -1278,6 +1328,7 @@ impl Default for Prefs {
             pathfinder: Default::default(),
             glyph_snap: Default::default(),
             pixel_snap: Default::default(),
+            recent_reference_colors: Default::default(),
             flattener_presets: vec![],
             trace_presets: vec![],
             gradient_presets: vec![],

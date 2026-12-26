@@ -1668,12 +1668,42 @@ fn draw_row(app: &mut VectorcraftApp, ui: &mut Ui, mode: FreeformMode) {
     });
 }
 
+/// The recent colors sampled from the reference image (`recentReferenceColors`), each a swatch
+/// that applies its color to the selected freeform point.
+fn recent_reference_row(app: &mut VectorcraftApp, ui: &mut Ui, sel: Option<usize>) {
+    let colors = app.session.prefs.recent_reference_colors.colors.clone();
+    if colors.is_empty() {
+        return;
+    }
+    let mut apply = None;
+    Row::new().show(ui, |ui, _| {
+        Text::new(tl!("Reference colors:")).shade(Shade::Muted).show(ui);
+        for hex in &colors {
+            let color = Color::from_hex(hex).unwrap_or(Color::BLACK);
+            let swatch = Swatch::new(tl!("Apply this reference color to the selected point"), srgba(&color, 1.0))
+                .tooltip(hex.clone())
+                .enabled(sel.is_some())
+                .show(ui);
+            if swatch.clicked {
+                apply = Some(hex.clone());
+            }
+        }
+    });
+    if let Some(color) = apply
+        && let Some(i) = sel
+    {
+        edit_point(app, "paint.freeform.setPoint", json!({ "index": i, "color": color }));
+    }
+}
+
 /// The freeform section: the proxy beside the Draw toggle, then the selected point's colour
-/// (click: its popover, as a stop's), opacity and spread, and Delete Point.
+/// (click: its popover, as a stop's), opacity and spread, and Delete Point, with the recent
+/// reference colors below.
 fn freeform_rows(app: &mut VectorcraftApp, ui: &mut Ui, g: &GradientPaint) {
     let f = shown_proxy_points(app, g);
     draw_row(app, ui, f.mode);
     let sel = app.session.selected_freeform_point().filter(|i| *i < f.points.len());
+    recent_reference_row(app, ui, sel);
     let point = sel.and_then(|i| f.points.get(i)).copied();
     Row::new().show(ui, |ui, _| {
         Text::new(tl!("Color:")).shade(Shade::Muted).show(ui);
