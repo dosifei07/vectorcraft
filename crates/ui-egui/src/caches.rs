@@ -666,6 +666,9 @@ pub struct CacheKey {
     pub smooth_images: bool,
     /// Isolation mode's group or layer ([`vectorcraft_render::RenderOptions::isolated`]).
     pub isolated: Option<u64>,
+    /// A screen color pick is running, so isolation mode's dimming is left out of the frame
+    /// sampled from the screen (both a held drag in the app and a screen capture).
+    pub screen_sampling: bool,
     /// Appearance of Black › On Screen › Display All Blacks as Rich Black
     /// ([`vectorcraft_render::RenderOptions::rich_black`]).
     pub rich_black: bool,

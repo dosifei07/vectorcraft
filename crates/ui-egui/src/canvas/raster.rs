@@ -1295,6 +1295,8 @@ pub(super) fn cache_key(
         pixel,
         smooth_images,
         isolated: st.isolation.map(|id| id.0),
+        // A screen color pick samples the artwork's own colors, without isolation mode's dimming.
+        screen_sampling: app.screen_pick.busy() || app.screen_pick_held,
         // Appearance of Black › On Screen: Display All Blacks as Rich Black.
         rich_black: app.session.prefs.black_on_screen == "rich",
         // A tool's drag on the canvas, during an interaction (not a dialog's preview).
@@ -1631,8 +1633,9 @@ pub(super) fn frame_options(
         // Image Trace › the eye button held: the source image of the selected objects.
         trace_source: key.trace_source.clone(),
         smooth_images,
-        // Isolation mode: the art around the isolated group or layer is dimmed (#833).
-        isolated: if key.peek { None } else { key.isolated.map(vectorcraft_doc::NodeId) },
+        // Isolation mode: the art around the isolated group or layer is dimmed (#833), except
+        // while a screen color pick samples the frame (the dimming is a view overlay, not art).
+        isolated: if key.peek || key.screen_sampling { None } else { key.isolated.map(vectorcraft_doc::NodeId) },
         // Images far smaller on screen than they are sample their mip levels (#1244).
         image_mips: true,
         // An image whose pixels can't be decoded shows as a crossed box, and the status message
@@ -1667,7 +1670,10 @@ pub(super) fn sample_color(app: &mut VectorcraftApp, ui: &Ui, view: &CanvasView,
     let (w, h) = frame_size(view.rect.size(), ppp);
     let smooth = smooth_images(&app.session.prefs, pixel.is_some());
     let key = cache_key(app, ui.ctx(), st, env.tokens.tokens(), view, (w, h, ppp), (pixel, smooth, [0; 3], 0, false));
-    let opts = frame_options(app, &key, st.shown_mask(), smooth);
+    let mut opts = frame_options(app, &key, st.shown_mask(), smooth);
+    // The Color Picker samples the artwork's own color: isolation mode's dimming is a view
+    // overlay around the isolated art, not part of what is painted there.
+    opts.isolated = None;
     let (w, h, matrix) = frame_view(pixel, (w, h), view, ppp);
     let point = matrix * at;
     if !Rect::new(0.0, 0.0, f64::from(w), f64::from(h)).contains(point) {
