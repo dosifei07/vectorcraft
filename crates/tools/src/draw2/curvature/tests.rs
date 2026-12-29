@@ -134,37 +134,210 @@ fn moving_a_smooth_end_gives_it_the_end_handle() {
     assert_eq!(sp.anchors[2], before.anchors[2]);
 }
 
+/// Moving a point in an open run of curvature points solves one cubic spline through the whole
+/// run: segments far from the drag change too, not only the dragged point's own segments.
 #[test]
-fn reflow_turns_adjacent_smooth_anchors_and_stops_at_corners() {
+fn reflow_splines_the_whole_open_run_and_changes_far_segments() {
     let points = [(0.0, 80.0), (70.0, 30.0), (144.0, 75.0), (217.0, 120.0), (300.0, 72.0), (375.0, 45.0), (450.0, 102.0)];
-    for closed in [false, true] {
-        for corner in [false, true] {
-            let points: Vec<_> = points.iter().enumerate().map(|(i, &(x, y))| (pt(x, y), corner && i == 4)).collect();
-            let original = curvature_spline(&points, closed);
-            let mut edited = original.clone();
-            assert!(curvature_move_reflow(&mut edited, 3, original.anchors[3].p));
-            assert_eq!(edited, original);
+    let original = curvature_spline(&points.map(|(x, y)| (pt(x, y), false)), false);
+    let mut edited = original.clone();
+    assert!(curvature_move_reflow(&mut edited, 3, original.anchors[3].p));
+    assert_eq!(edited, original);
 
-            let moved = pt(210.0, 184.0);
-            assert!(curvature_move_reflow(&mut edited, 3, moved));
-            for (i, (before, after)) in original.anchors.iter().zip(&edited.anchors).enumerate() {
-                assert_eq!(after.p, if i == 3 { moved } else { before.p });
-                assert_eq!(after.kind, before.kind);
-            }
-            assert_eq!(edited.segment(0), original.segment(0));
-            assert_ne!(edited.segment(1), original.segment(1));
-            assert_eq!(edited.segment(4) == original.segment(4), corner);
-            assert_eq!(edited.segment(5), original.segment(5));
-            if closed {
-                assert_eq!(edited.segment(6), original.segment(6));
-                let mut across_seam = original.clone();
-                assert!(curvature_move_reflow(&mut across_seam, 0, pt(-18.0, 127.0)));
-                assert_ne!(across_seam.segment(5), original.segment(5));
-                assert_ne!(across_seam.segment(1), original.segment(1));
-                assert_eq!(across_seam.segment(3), original.segment(3));
-            }
-        }
+    let moved = pt(210.0, 184.0);
+    assert!(curvature_move_reflow(&mut edited, 3, moved));
+    for (i, (before, after)) in original.anchors.iter().zip(&edited.anchors).enumerate() {
+        assert_eq!(after.p, if i == 3 { moved } else { before.p });
+        assert_eq!(after.kind, before.kind);
     }
+    let knots: Vec<usize> = (0..edited.anchors.len()).collect();
+    let want = spline_knot_handles(&edited, &knots).unwrap();
+    for (j, (h_in, h_out)) in (1..edited.anchors.len() - 1).zip(want) {
+        assert!(handles_match(edited.anchors[j], h_in, h_out), "point {j} is not on the spline: {:?}", edited.anchors[j]);
+    }
+    assert_eq!(edited.anchors[0], original.anchors[0]);
+    assert_eq!(edited.anchors[6], original.anchors[6]);
+    for seg in 0..edited.segment_count() {
+        assert_ne!(edited.segment(seg), original.segment(seg), "segment {seg} should relax with the run");
+    }
+    assert_ne!(edited.segment(0), original.segment(0), "far segment at the start changes");
+    assert_ne!(edited.segment(5), original.segment(5), "far segment at the end changes");
+}
+
+/// A closed run of curvature points is solved as one periodic spline, across the seam too; far
+/// segments change as well.
+#[test]
+fn reflow_splines_a_closed_run_across_the_seam_and_changes_far_segments() {
+    let points = [(0.0, 80.0), (70.0, 30.0), (144.0, 75.0), (217.0, 120.0), (300.0, 72.0), (375.0, 45.0), (450.0, 102.0)];
+    let original = curvature_spline(&points.map(|(x, y)| (pt(x, y), false)), true);
+    let mut edited = original.clone();
+    assert!(curvature_move_reflow(&mut edited, 0, original.anchors[0].p));
+    assert_eq!(edited, original);
+
+    assert!(curvature_move_reflow(&mut edited, 0, pt(-18.0, 127.0)));
+    let want = spline_periodic_handles(&edited).unwrap();
+    for (i, (h_in, h_out)) in want.into_iter().enumerate() {
+        assert!(handles_match(edited.anchors[i], h_in, h_out), "point {i} is not on the periodic spline: {:?}", edited.anchors[i]);
+    }
+    for seg in 0..edited.segment_count() {
+        assert_ne!(edited.segment(seg), original.segment(seg), "segment {seg} should relax with the run");
+    }
+    assert_ne!(edited.segment(3), original.segment(3), "a segment far across the seam changes");
+}
+
+/// A corner bounds each spline run: both runs beside it are re-solved, while the corner itself
+/// keeps its kind and handles.
+#[test]
+fn reflow_stops_at_corners() {
+    let points = [(0.0, 80.0), (70.0, 30.0), (144.0, 75.0), (217.0, 120.0), (300.0, 72.0), (375.0, 45.0), (450.0, 102.0), (520.0, 60.0)];
+    let points: Vec<_> = points.iter().enumerate().map(|(i, &(x, y))| (pt(x, y), i == 4)).collect();
+    let original = curvature_spline(&points, false);
+    let mut edited = original.clone();
+    assert!(curvature_move_reflow(&mut edited, 2, pt(130.0, 42.0)));
+    assert_eq!(edited.anchors[4], original.anchors[4], "the corner is untouched");
+    let left = spline_knot_handles(&edited, &[0, 1, 2, 3, 4]).unwrap();
+    for (j, (h_in, h_out)) in [1, 2, 3].into_iter().zip(left) {
+        assert!(handles_match(edited.anchors[j], h_in, h_out), "left run at point {j}: {:?}", edited.anchors[j]);
+    }
+    let right = spline_knot_handles(&edited, &[4, 5, 6, 7]).unwrap();
+    for (j, (h_in, h_out)) in [5, 6].into_iter().zip(right) {
+        assert!(handles_match(edited.anchors[j], h_in, h_out), "right run at point {j}: {:?}", edited.anchors[j]);
+    }
+    assert_eq!(edited.anchors[0], original.anchors[0]);
+    assert_eq!(edited.anchors[7], original.anchors[7]);
+    for seg in 0..edited.segment_count() {
+        assert_ne!(edited.segment(seg), original.segment(seg), "run segment {seg} should relax to its spline");
+    }
+
+    // The same holds for a closed path: the corner breaks the loop into one run.
+    let mut closed: Vec<_> = points.iter().map(|&(p, _)| (p, false)).collect();
+    closed[4].1 = true;
+    let original = curvature_spline(&closed, true);
+    let mut edited = original.clone();
+    assert!(curvature_move_reflow(&mut edited, 3, pt(210.0, 184.0)));
+    assert_eq!(edited.anchors[4], original.anchors[4], "the corner is untouched");
+    let mut knots = vec![4];
+    knots.extend([5, 6, 7, 0, 1, 2, 3]);
+    knots.push(4);
+    let want = spline_knot_handles(&edited, &knots).unwrap();
+    for (j, (h_in, h_out)) in [5, 6, 7, 0, 1, 2, 3].into_iter().zip(want) {
+        assert!(handles_match(edited.anchors[j], h_in, h_out), "closed run at point {j}: {:?}", edited.anchors[j]);
+    }
+    for seg in 0..edited.segment_count() {
+        assert_ne!(edited.segment(seg), original.segment(seg), "closed run segment {seg} should relax to its spline");
+    }
+}
+
+/// A full reflow relaxes every curvature run to its spline, keeps corners and authored Pen
+/// handles as they are, and changes segments well away from the drag.
+#[test]
+fn reflow_relaxes_the_whole_subpath_and_keeps_corners_and_authored_handles() {
+    let points: Vec<_> = [(0.0, 80.0), (70.0, 30.0), (144.0, 75.0), (217.0, 120.0), (300.0, 72.0), (375.0, 45.0), (450.0, 102.0), (520.0, 60.0)]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (x, y))| (pt(x, y), i == 5))
+        .collect();
+    let mut original = curvature_spline(&points, false);
+    // Give the smooth point after the corner authored Pen handles, off the Curvature rule.
+    let authored = Anchor::with_handles(pt(450.0, 102.0), pt(420.0, 80.0), pt(480.0, 140.0));
+    original.anchors[6] = authored;
+    let authored_is_curvature = is_curvature_smooth(&original, 6);
+    assert!(!authored_is_curvature);
+    let curvature: Vec<usize> = (0..original.anchors.len()).filter(|&j| is_curvature_smooth(&original, j)).collect();
+    assert!(curvature.contains(&1) && curvature.contains(&2) && curvature.contains(&3) && curvature.contains(&4), "{curvature:?}");
+    let corner_before = original.anchors[5];
+    let mut edited = original.clone();
+    let moved = pt(206.0, 196.0);
+    assert!(curvature_move_reflow(&mut edited, 3, moved));
+    for (i, (before, after)) in original.anchors.iter().zip(&edited.anchors).enumerate() {
+        assert_eq!(after.p, if i == 3 { moved } else { before.p });
+        assert_eq!(after.kind, before.kind);
+    }
+    // Every smooth curvature-style point in the run now follows the cubic spline through it.
+    let want = spline_knot_handles(&edited, &[0, 1, 2, 3, 4, 5]).unwrap();
+    for (j, (h_in, h_out)) in [1, 2, 3, 4].into_iter().zip(want) {
+        assert!(handles_match(edited.anchors[j], h_in, h_out), "point {j}: {:?}", edited.anchors[j]);
+    }
+    // The corner and the authored handle stay as they were.
+    assert_eq!(edited.anchors[5], corner_before);
+    assert_eq!(edited.anchors[6], authored);
+    // Segments away from the dragged point change too, including the far end of the run.
+    for seg in 0..=4 {
+        assert_ne!(edited.segment(seg), original.segment(seg), "segment {seg}");
+    }
+    assert_ne!(edited.segment(0), original.segment(0), "far segment at the start changes");
+    assert_ne!(edited.segment(4), original.segment(4), "far segment at the corner changes");
+    for seg in 5..=7 {
+        assert_eq!(edited.segment(seg), original.segment(seg), "segment {seg} beyond the corner stays");
+    }
+}
+
+/// Even a tiny nudge re-solves the whole closed run with the periodic spline at once, not only as
+/// the move grows large; segments far from the nudge change.
+#[test]
+fn reflow_fully_relaxes_curvature_points_on_a_small_nudge() {
+    let points = [(0.0, 80.0), (70.0, 30.0), (144.0, 75.0), (217.0, 120.0), (300.0, 72.0), (375.0, 45.0), (450.0, 102.0)];
+    let original = curvature_spline(&points.map(|(x, y)| (pt(x, y), false)), true);
+    let mut edited = original.clone();
+    assert!(curvature_move_reflow(&mut edited, 3, pt(217.001, 120.001)));
+    let want = spline_periodic_handles(&edited).unwrap();
+    for (j, (h_in, h_out)) in want.into_iter().enumerate() {
+        assert!(handles_match(edited.anchors[j], h_in, h_out), "point {j}: {:?}", edited.anchors[j]);
+        assert!(is_spline_smooth(&edited, j), "point {j} is recognized on the next drag");
+    }
+    for seg in [0, 1, 5, 6] {
+        assert_ne!(edited.segment(seg), original.segment(seg), "far segment {seg} changes");
+    }
+}
+
+/// A second drag keeps recognizing the spline points and re-solves the whole run again, not
+/// falling back to the local rule after the first reflow.
+#[test]
+fn reflow_keeps_the_same_run_on_a_second_drag() {
+    let points = [(0.0, 80.0), (70.0, 30.0), (144.0, 75.0), (217.0, 120.0), (300.0, 72.0), (405.0, 45.0), (480.0, 102.0), (550.0, 60.0)];
+    let points: Vec<_> = points.iter().enumerate().map(|(i, &(x, y))| (pt(x, y), i == 4)).collect();
+    let original = curvature_spline(&points, false);
+    let mut edited = original.clone();
+    assert!(curvature_move_reflow(&mut edited, 2, pt(130.0, 42.0)));
+    let first = edited.clone();
+    assert!(curvature_move_reflow(&mut edited, 2, pt(160.0, 148.0)));
+    let want = spline_knot_handles(&edited, &[0, 1, 2, 3, 4]).unwrap();
+    for (j, (h_in, h_out)) in [1, 2, 3].into_iter().zip(want) {
+        assert!(handles_match(edited.anchors[j], h_in, h_out), "point {j} on the second drag: {:?}", edited.anchors[j]);
+    }
+    assert_ne!(edited.segment(0), first.segment(0), "far segment relaxes again on the second drag");
+    assert_ne!(edited.segment(3), first.segment(3), "far segment at the corner relaxes again");
+
+    // A closed all-curvature run stays a periodic-spline run on the second drag too.
+    let points: Vec<_> = points.into_iter().map(|(p, _)| (p, false)).collect();
+    let original = curvature_spline(&points, true);
+    let mut edited = original.clone();
+    assert!(curvature_move_reflow(&mut edited, 1, pt(40.0, 5.0)));
+    let first = edited.clone();
+    assert!(curvature_move_reflow(&mut edited, 1, pt(90.0, 55.0)));
+    let want = spline_periodic_handles(&edited).unwrap();
+    for (i, (h_in, h_out)) in want.into_iter().enumerate() {
+        assert!(handles_match(edited.anchors[i], h_in, h_out), "closed point {i} on the second drag: {:?}", edited.anchors[i]);
+    }
+    assert_ne!(edited.segment(3), first.segment(3), "far segment changes again on the closed run");
+}
+
+/// Dragging a different point next still recognizes the whole spline run and re-solves it.
+#[test]
+fn reflow_after_dragging_a_different_point_keeps_relaxing_the_run() {
+    let points = [(0.0, 80.0), (70.0, 30.0), (144.0, 75.0), (217.0, 120.0), (300.0, 72.0), (375.0, 45.0), (450.0, 102.0), (520.0, 60.0)];
+    let original = curvature_spline(&points.map(|(x, y)| (pt(x, y), false)), false);
+    let mut edited = original.clone();
+    assert!(curvature_move_reflow(&mut edited, 2, pt(130.0, 42.0)));
+    let first = edited.clone();
+    assert!(curvature_move_reflow(&mut edited, 5, pt(390.0, 150.0)));
+    let knots: Vec<usize> = (0..edited.anchors.len()).collect();
+    let want = spline_knot_handles(&edited, &knots).unwrap();
+    for (j, (h_in, h_out)) in (1..edited.anchors.len() - 1).zip(want) {
+        assert!(handles_match(edited.anchors[j], h_in, h_out), "point {j} after dragging another point: {:?}", edited.anchors[j]);
+    }
+    assert_ne!(edited.segment(0), first.segment(0), "far segment near the start relaxes when a different point is dragged");
+    assert_ne!(edited.segment(6), first.segment(6), "far segment near the end relaxes when a different point is dragged");
 }
 
 #[test]
@@ -450,6 +623,48 @@ fn inserting_a_point_keeps_the_shape() {
     assert_eq!(curvature_insert(&mut sp, 99, 0.5), None);
 }
 
+/// Dragging a newly inserted point on a curvature run solves the whole run, existing points far
+/// from the insertion included, through the cubic spline with the new point.
+#[test]
+fn inserting_and_dragging_a_point_reflows_the_curvature_run() {
+    let points = [(0.0, 80.0), (70.0, 30.0), (144.0, 75.0), (217.0, 120.0), (300.0, 72.0), (375.0, 45.0)];
+    let original = curvature_spline(&points.map(|(x, y)| (pt(x, y), false)), false);
+    let mut edited = original.clone();
+    let moved = pt(190.0, 180.0);
+    assert_eq!(curvature_insert_move(&mut edited, 2, 0.5, moved), Some(3));
+    assert_eq!(edited.anchors.len(), 7);
+    assert_eq!(edited.anchors[3].p, moved);
+    assert_eq!(edited.anchors[3].kind, AnchorKind::Smooth);
+    let knots: Vec<usize> = (0..edited.anchors.len()).collect();
+    let want = spline_knot_handles(&edited, &knots).unwrap();
+    for (j, (h_in, h_out)) in (1..edited.anchors.len() - 1).zip(want) {
+        assert!(handles_match(edited.anchors[j], h_in, h_out), "point {j} is not on the spline: {:?}", edited.anchors[j]);
+    }
+    // Existing points on both sides of the insertion, and segments far from it, relax too.
+    assert_ne!(edited.anchors[1], original.anchors[1], "an existing point far before the insertion changes");
+    assert_ne!(edited.anchors[5], original.anchors[4], "an existing point far after the insertion changes");
+    assert_ne!(edited.segment(0), original.segment(0), "far segment before the insertion changes");
+    assert_ne!(edited.segment(5), original.segment(4), "far segment after the insertion changes");
+}
+
+/// On a segment away from curvature-style points, inserting and dragging adds a smooth point
+/// locally without changing the other handles, as an authored path expects.
+#[test]
+fn inserting_and_dragging_on_an_authored_segment_keeps_the_other_handles() {
+    let original = wave();
+    let mut edited = original.clone();
+    let moved = pt(300.0, 260.0);
+    assert_eq!(curvature_insert_move(&mut edited, 2, 0.5, moved), Some(3));
+    assert_eq!(edited.anchors[3].p, moved);
+    assert_eq!(edited.anchors[3].kind, AnchorKind::Smooth);
+    for (old, new) in [(0, 0), (1, 1), (4, 5)] {
+        assert_eq!(edited.anchors[new], original.anchors[old], "anchor {new} keeps its kind and handles");
+    }
+    for (old, new) in [(0, 0), (1, 1), (3, 4)] {
+        assert_eq!(edited.segment(new), original.segment(old), "segment {new} away from the insertion keeps its shape");
+    }
+}
+
 /// On a straight side the inserted point's handles lie along it, each a third of its own part
 /// of the side; a drag then moves it as a smooth Curvature point.
 #[test]
@@ -555,6 +770,55 @@ fn double_click_on_a_curved_end_makes_it_a_corner() {
     let cx = quiet(&d, &s, &p);
     let a = CurvatureTool::default().pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, 100.0, 300.0));
     assert!(a.iter().any(|a| matches!(a, Action::Exec(c, v) if c == "path.convertAnchor" && v["anchor"] == 0 && v["to"] == "corner")), "{a:?}");
+}
+
+/// Double-clicking an unselected path selects it whole for editing, without toggling a point.
+#[test]
+fn double_click_on_an_unselected_path_selects_it() {
+    let sp = wave();
+    let (d, id) = doc_with(sp.clone());
+    let (s, p) = (Selection::default(), paint());
+    let cx = quiet(&d, &s, &p);
+    let at = sp.segment(1).eval(0.5);
+    let a = CurvatureTool::default().pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, at.x, at.y));
+    assert_eq!(a, vec![Action::Exec("select.set".into(), json!({"ids": [id.0]}))], "{a:?}");
+}
+
+/// A double-click on a path inside a group selects the path itself, entering the group context.
+#[test]
+fn double_click_on_a_path_in_a_group_selects_the_path() {
+    let mut d = Document::new(800.0, 600.0);
+    let l = d.layers[0].id;
+    let (group, id) = (d.alloc_id(), d.alloc_id());
+    let sp = SubPath::polyline(&[pt(100.0, 300.0), pt(300.0, 300.0)], false);
+    let path = Node::path(id, PathData::single(sp), Appearance::default_art());
+    d.insert(Some(l), 0, Node::new(group, vectorcraft_doc::NodeKind::Group { children: vec![std::sync::Arc::new(path)], clip: false })).unwrap();
+    let (s, p) = (Selection::default(), paint());
+    let cx = quiet(&d, &s, &p);
+    let a = CurvatureTool::default().pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, 200.0, 300.0));
+    assert_eq!(a, vec![Action::Exec("select.set".into(), json!({"ids": [id.0]}))], "{a:?}");
+}
+
+/// A double-click on a compound path's part selects that part for editing.
+#[test]
+fn double_click_on_a_compound_path_part_selects_the_part() {
+    let mut d = Document::new(800.0, 600.0);
+    let l = d.layers[0].id;
+    let (compound, a_id, b_id) = (d.alloc_id(), d.alloc_id(), d.alloc_id());
+    let part = |id, y| {
+        let sp = SubPath::polyline(&[pt(100.0, y), pt(300.0, y)], false);
+        std::sync::Arc::new(Node::path(id, PathData::single(sp), Appearance::default_art()))
+    };
+    let mut node = Node::new(
+        compound,
+        vectorcraft_doc::NodeKind::Compound { children: vec![part(a_id, 300.0), part(b_id, 200.0)], rule: craft_geom::FillRule::NonZero },
+    );
+    node.appearance = Appearance::default_art().into();
+    d.insert(Some(l), 0, node).unwrap();
+    let (s, p) = (Selection::default(), paint());
+    let cx = quiet(&d, &s, &p);
+    let a = CurvatureTool::default().pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, 200.0, 300.0));
+    assert_eq!(a, vec![Action::Exec("select.set".into(), json!({"ids": [a_id.0]}))], "{a:?}");
 }
 
 /// An Alt-click on either end of a selected open path makes it the current point without
