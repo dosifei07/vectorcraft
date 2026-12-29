@@ -852,18 +852,27 @@ impl Tool for GradientTool {
         match (ev.kind, &mut self.free) {
             (PointerKind::Down, _) => {
                 if let Some(a) = FreeformAnnotator::of(cx) {
-                    let (out, g) = freeform::press(cx, &a, &self.lines, ev.pos, ev.mods);
+                    self.lines.sync(a.owner(cx), &a.freeform.lines);
+                    let (out, g) = freeform::press(cx, &a, &self.lines, ev.pos);
                     self.free = Some(g);
                     return out;
                 }
             }
             (PointerKind::Drag, Some(g)) => return freeform::drag(cx, g, ev.pos),
             (PointerKind::Up, Some(_)) => {
+                if let Some(a) = FreeformAnnotator::of(cx) {
+                    self.lines.sync(a.owner(cx), &a.freeform.lines);
+                }
                 if let Some(g) = self.free.take() {
                     return freeform::release(cx, g, &mut self.lines);
                 }
             }
-            (PointerKind::Move, None) => freeform::hover(cx, &mut self.lines, ev.pos),
+            (PointerKind::Move, None) => {
+                if let Some(a) = FreeformAnnotator::of(cx) {
+                    self.lines.sync(a.owner(cx), &a.freeform.lines);
+                }
+                freeform::hover(cx, &mut self.lines, ev.pos);
+            }
             (PointerKind::DoubleClick, _) => {
                 if let Some(a) = FreeformAnnotator::of(cx) {
                     return freeform::double_click(cx, &a, ev.pos);
@@ -912,6 +921,20 @@ impl Tool for GradientTool {
         vec![]
     }
 
+    fn history_moved(&mut self) {
+        // External edits and Undo may move the gradient's lines. The active line is checked
+        // against the gradient on the next event; clearing here would drop the line even when
+        // the external edit left it as the tool left it.
+        self.lines.mark_history_moved();
+    }
+
+    fn after_command(&mut self, cx: &ToolContext) -> Vec<Action> {
+        if let Some(a) = FreeformAnnotator::of(cx) {
+            self.lines.sync(a.owner(cx), &a.freeform.lines);
+        }
+        vec![]
+    }
+
     fn key(&mut self, cx: &ToolContext, key: ToolKey, mods: Mods) -> Vec<Action> {
         if key == ToolKey::Escape && self.busy() {
             self.gesture = None;
@@ -922,7 +945,14 @@ impl Tool for GradientTool {
             return vec![];
         }
         if let Some(a) = FreeformAnnotator::of(cx) {
-            return freeform::key(cx, &a, &mut self.lines, key, mods);
+            self.lines.sync(a.owner(cx), &a.freeform.lines);
+            // A held click on a point prepared a join with the point indices it saw. A key that
+            // deletes a point before the release would leave the captured indices pointing at the
+            // points after it: cancel the press, so the release dispatches nothing.
+            if matches!(key, ToolKey::Delete | ToolKey::Backspace) {
+                self.free = None;
+            }
+            return freeform::key(cx, &a, &mut self.lines, key);
         }
         let (Some(a), Some(i)) = (Annotator::of(cx), cx.gradient_stop) else { return vec![] };
         let stops = &a.gradient.stops;

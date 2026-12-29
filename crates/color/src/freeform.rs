@@ -75,7 +75,8 @@ impl FreeformMode {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Freeform {
     pub points: Vec<FreeformPoint>,
-    /// Each line is a smooth curve through `points` at these indices, in order.
+    /// Each line is a smooth curve through `points` at these indices, in order. A line whose
+    /// last point is its first is a closed curve, smooth at that point as at every other.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lines: Vec<Vec<usize>>,
     /// Draw: how the Gradient tool adds points.
@@ -235,8 +236,16 @@ impl Freeform {
         let ix = self.lines.get(line).map(Vec::as_slice).filter(|ix| !ix.iter().any(|&i| i >= self.points.len())).unwrap_or_default();
         let n = ix.len();
         let at = move |i: usize| self.points[ix[i]].at;
-        (0..n.saturating_sub(1)).map(move |i| {
-            let (p0, p1, p2, p3) = (at(i.saturating_sub(1)), at(i), at(i + 1), at((i + 2).min(n - 1)));
+        // A line that ends where it starts is closed: its segments wrap around the first point,
+        // giving it the same smooth tangent as every other point on the line.
+        let steps = n.saturating_sub(1);
+        let closed = steps >= 2 && ix[0] == ix[n - 1];
+        (0..steps).map(move |i| {
+            let (p0, p1, p2, p3) = if closed {
+                (at((i + steps - 1) % steps), at(i), at(i + 1), at((i + 2) % steps))
+            } else {
+                (at(i.saturating_sub(1)), at(i), at(i + 1), at((i + 2).min(n - 1)))
+            };
             CubicBez::new(p1, p1 + (p2 - p0) / 6.0, p2 - (p3 - p1) / 6.0, p2)
         })
     }
@@ -917,6 +926,30 @@ mod tests {
         let hit = f.nearest_on_lines(Point::new(50.0, 7.0)).unwrap();
         assert_eq!((hit.line, hit.segment), (0, 0));
         assert!((hit.t - 0.5).abs() < 1e-3 && (hit.distance - 7.0).abs() < 1e-3, "{hit:?}");
+    }
+
+    /// A line closed back to its first point turns smoothly there, as at its other points.
+    #[test]
+    fn a_closed_line_is_smooth_at_its_closing_point() {
+        let square = |p: Point| FreeformPoint::new(p, red());
+        let mut f = Freeform {
+            points: vec![
+                square(Point::new(0.0, 0.0)),
+                square(Point::new(100.0, 0.0)),
+                square(Point::new(100.0, 100.0)),
+                square(Point::new(0.0, 100.0)),
+            ],
+            ..Default::default()
+        };
+        f.add_line(vec![0, 1, 2, 3, 0]).unwrap();
+        let segs = f.segments(0);
+        assert_eq!(segs.len(), 4);
+        for i in 0..segs.len() {
+            let (incoming, outgoing) = (segs[i], segs[(i + 1) % segs.len()]);
+            let (at_end, at_start) = (incoming.p3 - incoming.p2, outgoing.p1 - outgoing.p0);
+            assert!((at_end - at_start).hypot() < 1e-9, "corner at point {i}: {at_end:?} vs {at_start:?}");
+        }
+        assert_eq!(f.line_path(0).elements().len(), 5, "a move and four segments");
     }
 
     #[test]
