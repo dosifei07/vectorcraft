@@ -325,7 +325,17 @@ pub(crate) fn parse_mode(m: &str) -> std::result::Result<FreeformMode, String> {
 /// Run `f` on the freeform gradient behind the proxy of each target (the selection, or `ids`),
 /// as one undo step; returns what it returned for the first. An unplaced gradient gets the
 /// automatic points it shows first, and the stops follow the points' colours.
-fn edit<R>(s: &mut Session, p: &Value, cmd: &str, mut f: impl FnMut(&mut Freeform, Space) -> std::result::Result<R, String>) -> Result<R> {
+fn edit<R>(s: &mut Session, p: &Value, cmd: &str, f: impl FnMut(&mut Freeform, Space) -> std::result::Result<R, String>) -> Result<R> {
+    edit_tracked(s, p, cmd, f).map(|(result, _)| result)
+}
+
+/// [`edit`], and whether it changes the paint the selection shows for its kind.
+fn edit_tracked<R>(
+    s: &mut Session,
+    p: &Value,
+    cmd: &str,
+    mut f: impl FnMut(&mut Freeform, Space) -> std::result::Result<R, String>,
+) -> Result<(R, bool)> {
     // While the active tool paints with the chosen colors (the Live Paint Bucket's, the Shape
     // Builder's fill), the proxy shows them, and they have no freeform points (paint.freeform.get
     // finds none): an edit that names no target is refused. A bad `aligned`, `target` or `stroke`
@@ -362,6 +372,7 @@ fn edit<R>(s: &mut Session, p: &Value, cmd: &str, mut f: impl FnMut(&mut Freefor
     if ids.is_empty() && !on_characters {
         return Err(bad(cmd, "select an object with a freeform gradient"));
     }
+    let shows_edited = on_characters || s.proxy_source_id(stroke).is_some_and(|(id, _)| ids.contains(&id));
     let mut first = None;
     let mut apply = |paint: &mut Paint, b: Rect, to_doc: Affine| -> Result<()> {
         let Paint::Gradient(g) = paint else { return Err(bad(cmd, NOT_FREEFORM)) };
@@ -388,7 +399,7 @@ fn edit<R>(s: &mut Session, p: &Value, cmd: &str, mut f: impl FnMut(&mut Freefor
         })?;
         let result = first.ok_or_else(|| bad(cmd, NOT_FREEFORM))?;
         super::gradient::remember_character_paint(s, stroke);
-        return Ok(result);
+        return Ok((result, shows_edited));
     }
     if !type_paths.is_empty() {
         let rows = super::typepath::row_items(s, p, &type_paths, !stroke, cmd)?;
@@ -407,7 +418,7 @@ fn edit<R>(s: &mut Session, p: &Value, cmd: &str, mut f: impl FnMut(&mut Freefor
         if let Some(paint) = super::typepath::first_paint(s, &type_paths, stroke, first_index) {
             s.remember_paint(&paint);
         }
-        return Ok(result);
+        return Ok((result, shows_edited));
     }
     let of = super::appearance::reference_of(s, p, &ids, item, cmd)?;
     let shown_at = super::appearance::first_edited(s, item, of, &ids);
@@ -438,7 +449,7 @@ fn edit<R>(s: &mut Session, p: &Value, cmd: &str, mut f: impl FnMut(&mut Freefor
     if let Some(p) = shown {
         s.remember_paint(&p);
     }
-    Ok(r)
+    Ok((r, shows_edited))
 }
 
 /// The `index` param, else the selected point.
@@ -631,7 +642,7 @@ fn connect_points(s: &mut Session, p: &Value) -> Result<Value> {
     let from = index_param(p, "from", C)?;
     let to = index_param(p, "to", C)?;
     let line_index = index_opt(p, "line", C)?;
-    let line = edit(s, p, C, |f, _| {
+    let (line, shown) = edit_tracked(s, p, C, |f, _| {
         check_index(f, from)?;
         check_index(f, to)?;
         if let Some(l) = line_index
@@ -641,7 +652,9 @@ fn connect_points(s: &mut Session, p: &Value) -> Result<Value> {
         }
         f.connect_on(from, to, line_index).ok_or_else(|| "a line can't run from a point to itself".into())
     })?;
-    s.select_freeform_point(Some(to), owner);
+    if shown {
+        s.select_freeform_point(Some(to), owner);
+    }
     Ok(json!({ "line": line }))
 }
 
