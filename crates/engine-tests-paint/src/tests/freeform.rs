@@ -804,13 +804,13 @@ fn undo_of_a_clicked_connection_selects_the_point_it_started_from() {
 /// A command from outside the tool that deletes a point while a click joining it is held drops
 /// the press: its release connects nothing to the point that shifted into the deleted index.
 #[test]
-fn an_outside_delete_during_a_held_join_drops_the_press() {
+fn an_external_delete_command_during_a_held_join_drops_the_press() {
     use vectorcraft_tools::{PointerEvent, PointerKind};
     let (mut s, id) = freeform_rect();
     run(&mut s, "paint.editGradient", json!({"mode": "lines"}));
     let add = |s: &mut Session, at: [f64; 2]| -> usize { run(s, "paint.freeform.addPoint", json!({"at": at}))["index"].as_u64().unwrap() as usize };
-    let (a, b) = (add(&mut s, [120.0, 120.0]), add(&mut s, [180.0, 120.0]));
-    add(&mut s, [150.0, 180.0]);
+    let (a, b, c) = (add(&mut s, [120.0, 120.0]), add(&mut s, [180.0, 120.0]), add(&mut s, [150.0, 180.0]));
+    let before_delete = points(&s, id);
     run(&mut s, "paint.freeform.selectPoint", json!({"index": a}));
     let v = ViewInfo::default();
     s.select_tool("gradient", v).unwrap();
@@ -821,12 +821,82 @@ fn an_outside_delete_during_a_held_join_drops_the_press() {
     s.pointer(&PointerEvent::new(PointerKind::Down, 180.0, 120.0), v).unwrap();
     assert_eq!(s.selected_freeform_point(), Some(a));
     // Delete B from outside the tool while the button is held.
-    run(&mut s, "paint.freeform.deletePoint", json!({"index": b}));
+    // Execute through the command API while the press is held, so the active tool's
+    // after_command callback validates its captured point indices.
+    s.execute("paint.freeform.deletePoint", &json!({"index": b})).unwrap();
+    assert_eq!(points(&s, id).points[b], before_delete.points[c], "C shifts into B's captured index");
     assert_eq!(s.selected_freeform_point(), Some(a));
     // Release: the dropped press dispatches no connection to the point now numbered B.
     s.pointer(&PointerEvent::new(PointerKind::Up, 180.0, 120.0), v).unwrap();
     assert_eq!(points(&s, id).lines, Vec::<Vec<usize>>::new());
     assert_eq!(s.selected_freeform_point(), Some(a));
+}
+
+/// Changing the active paint through its command while a join is held keeps the press on the
+/// original paint when that gradient has not changed.
+#[test]
+fn a_session_focus_command_during_a_held_join_keeps_the_press_paint() {
+    use vectorcraft_tools::{PointerEvent, PointerKind};
+    let (mut s, id) = freeform_rect();
+    run(&mut s, "paint.editGradient", json!({"mode": "lines"}));
+    let f = points(&s, id);
+    let (a, b) = (f.points[0].at, f.points[1].at);
+    run(&mut s, "paint.freeform.selectPoint", json!({"index": 0}));
+    let v = ViewInfo::default();
+    s.select_tool("gradient", v).unwrap();
+    let click = |s: &mut Session, at: Point| {
+        s.pointer(&PointerEvent::new(PointerKind::Down, at.x, at.y), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Up, at.x, at.y), v).unwrap();
+    };
+    click(&mut s, a);
+    s.pointer(&PointerEvent::new(PointerKind::Down, b.x, b.y), v).unwrap();
+    // Execute the command through the session so its after_command callback checks the held press.
+    s.execute("paint.toggleActive", &json!({})).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, b.x, b.y), v).unwrap();
+    assert_eq!(points(&s, id).lines, vec![vec![0, 1]]);
+    assert_eq!(s.selected_freeform_point(), None, "the point selection belongs to Fill while Stroke has focus");
+}
+
+/// A point double-click cancels the join from its first release and closes the open line without
+/// adding an undo step.
+#[test]
+fn double_clicking_a_point_does_not_join_it_to_the_open_line() {
+    use vectorcraft_tools::{PointerEvent, PointerKind};
+    let (mut s, id) = freeform_rect();
+    run(&mut s, "paint.editGradient", json!({"mode": "lines"}));
+    let f = points(&s, id);
+    let (a, b) = (f.points[0].at, f.points[1].at);
+    run(&mut s, "paint.freeform.selectPoint", json!({"index": 0}));
+    let v = ViewInfo::default();
+    s.select_tool("gradient", v).unwrap();
+    let click = |s: &mut Session, at: Point| {
+        s.pointer(&PointerEvent::new(PointerKind::Down, at.x, at.y), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Up, at.x, at.y), v).unwrap();
+    };
+    click(&mut s, a);
+    let before = (points(&s, id).lines, s.doc().unwrap().history.undo.len());
+    click(&mut s, b);
+    click(&mut s, b);
+    s.pointer(&PointerEvent::new(PointerKind::DoubleClick, b.x, b.y), v).unwrap();
+    assert_eq!((points(&s, id).lines, s.doc().unwrap().history.undo.len()), before);
+}
+
+/// A saved addPoint step with `line: true` and no selected point keeps its old unjoined result.
+#[test]
+fn a_saved_joined_point_adds_unjoined_when_no_point_is_selected() {
+    let (mut s, id) = freeform_rect();
+    let from = run(&mut s, "paint.freeform.addPoint", json!({"at": [125.0, 125.0]}))["index"].as_u64().unwrap() as usize;
+    run(&mut s, "paint.freeform.selectPoint", json!({"index": from}));
+    run(&mut s, "paint.freeform.addPoint", json!({"at": [175.0, 175.0], "line": true}));
+    let (command, params) = s.journal.last().unwrap().clone();
+    assert_eq!(command, "paint.freeform.addPoint");
+    run(&mut s, "paint.freeform.selectPoint", json!({"index": null}));
+    let before = points(&s, id);
+    let added = s.replay(&command, &params).unwrap()["index"].as_u64().unwrap() as usize;
+    let after = points(&s, id);
+    assert_eq!(after.lines, before.lines);
+    assert_eq!(after.points.len(), before.points.len() + 1);
+    assert_eq!(s.selected_freeform_point(), Some(added));
 }
 
 /// Split Line refuses a `t` that is not a number, and the point commands and the query a `stroke`

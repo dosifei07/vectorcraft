@@ -23,7 +23,7 @@ use crate::{Action, Cursor, Overlay, ToolContext, ToolKey};
 
 const LINE: [u8; 3] = [0x20, 0x20, 0x20];
 /// Hit radius of a point's chip and of a line, screen pixels.
-const POINT_HIT: f64 = 7.0;
+pub(super) const POINT_HIT: f64 = 7.0;
 const LINE_HIT: f64 = 4.0;
 /// Hit distance of the spread ring and its handle, screen pixels.
 const RING_HIT: f64 = 4.0;
@@ -45,7 +45,11 @@ pub(super) struct Annotator {
 
 impl Annotator {
     pub fn of(cx: &ToolContext) -> Option<Self> {
-        let stroke = !cx.fill_active;
+        Self::of_paint(cx, !cx.fill_active)
+    }
+
+    /// Resolve the selected paint regardless of which Fill/Stroke proxy has focus.
+    pub(super) fn of_paint(cx: &ToolContext, stroke: bool) -> Option<Self> {
         let (n, item) = super::gradient::annotatable_gradient_source(cx.doc, cx.selection, stroke, super::gradient::paint_item(cx))?;
         let (freeform, scale) = n.proxy_freeform(stroke, item)?;
         Some(Self { id: n.id, item, freeform, scale })
@@ -55,6 +59,10 @@ impl Annotator {
     /// line recorded on one paint is not taken for a line of another.
     pub(super) fn owner(&self, cx: &ToolContext) -> LineOwner {
         LineOwner { doc: cx.revision.0, id: self.id, item: self.item, stroke: !cx.fill_active }
+    }
+
+    pub(super) fn owner_on(&self, cx: &ToolContext, stroke: bool) -> LineOwner {
+        LineOwner { doc: cx.revision.0, id: self.id, item: self.item, stroke }
     }
 
     /// The point under `p` (the topmost chip where chips overlap).
@@ -186,6 +194,12 @@ pub(super) struct LineOwner {
     stroke: bool,
 }
 
+impl LineOwner {
+    pub(super) fn stroke(self) -> bool {
+        self.stroke
+    }
+}
+
 /// The Gradient tool's freeform state between gestures: the line Lines mode is drawing.
 #[derive(Debug, Default)]
 pub(super) struct Lines {
@@ -219,7 +233,7 @@ impl Lines {
         self.line_owner = None;
     }
 
-    fn close(&mut self) {
+    pub(super) fn close(&mut self) {
         self.open = false;
         self.clear_line();
         self.history_moved = false;
@@ -240,6 +254,10 @@ impl Lines {
     /// Is a line being drawn (open) or recorded as the active line?
     pub(super) fn active(&self) -> bool {
         self.open || self.line.is_some()
+    }
+
+    pub(super) fn owner(&self) -> Option<LineOwner> {
+        self.line_owner
     }
 
     /// Clear the active line when it belongs to another paint or the gradient's lines are not the
@@ -359,6 +377,12 @@ pub(super) struct Gesture {
     /// A dragged point is out of the object (releasing removes it); `left`: it has been.
     out: bool,
     left: bool,
+}
+
+impl Gesture {
+    pub(super) fn stroke(&self) -> bool {
+        self.stroke
+    }
 }
 
 impl Gesture {
@@ -732,7 +756,8 @@ pub(super) fn cancel(g: &Gesture) -> Vec<Action> {
 }
 
 /// Double-clicking a point opens its popover beside it.
-pub(super) fn double_click(cx: &ToolContext, a: &Annotator, p: Point) -> Vec<Action> {
+pub(super) fn double_click(cx: &ToolContext, a: &Annotator, p: Point, lines: &mut Lines) -> Vec<Action> {
+    lines.close();
     let Some(i) = a.point_at(cx, p) else { return vec![] };
     let at = a.freeform.points[i].at;
     let mut out = if cx.freeform_point != Some(i) { vec![select(Some(i))] } else { vec![] };
@@ -837,6 +862,12 @@ mod tests {
         let mut a = t.pointer(cx, &ev(PointerKind::Down, x, y));
         a.extend(t.pointer(cx, &ev(PointerKind::Up, x, y)));
         a
+    }
+
+    /// A click that joins points is held open in an undo interaction (`Begin`) so that a
+    /// double-click can cancel it.
+    fn joined(action: Action) -> Vec<Action> {
+        vec![Action::Begin("Gradient".into()), action]
     }
 
     #[test]
@@ -960,7 +991,7 @@ mod tests {
         cx.freeform_point = Some(2);
         assert!(click(&mut t, &cx, 150.0, 180.0).is_empty());
         // A click on a second point connects it: it is selected and the line continues from it.
-        assert_eq!(click(&mut t, &cx, 120.0, 120.0), vec![connect(2, 0)]);
+        assert_eq!(click(&mut t, &cx, 120.0, 120.0), joined(connect(2, 0)));
         cx.freeform_point = Some(0);
         assert!(t.claims_key(&cx, ToolKey::Escape));
         // The rubber band follows the pointer from the point just connected.
@@ -1021,7 +1052,7 @@ mod tests {
             cx.freeform_point = Some(0);
             assert!(click(&mut t, &cx, 120.0, 120.0).is_empty());
             // Click B: A and B make a new line, not an extension of [X, B].
-            assert_eq!(click(&mut t, &cx, 190.0, 120.0), vec![connect(0, 1, None)]);
+            assert_eq!(click(&mut t, &cx, 190.0, 120.0), joined(connect(0, 1, None)));
         }
         // The engine creates line 1 ([A, B]); keep the document in step with it.
         set_freeform_lines(&mut d, id, vec![vec![3, 1], vec![0, 1]]);
@@ -1029,7 +1060,7 @@ mod tests {
             let mut cx = cx(&d, &s, &p);
             cx.freeform_point = Some(1);
             // Click C: the active line is extended, not the older [X, B] that also ends at B.
-            assert_eq!(click(&mut t, &cx, 160.0, 190.0), vec![connect(1, 2, Some(1))]);
+            assert_eq!(click(&mut t, &cx, 160.0, 190.0), vec![Action::Commit, Action::Begin("Gradient".into()), connect(1, 2, Some(1))]);
         }
         set_freeform_lines(&mut d, id, vec![vec![3, 1], vec![0, 1, 2]]);
         let mut cx = cx(&d, &s, &p);
@@ -1039,7 +1070,7 @@ mod tests {
             "paint.freeform.addPoint".into(),
             json!({"at": [140.0, 140.0], "line": true, "lineIndex": 1, "stroke": false, "item": null}),
         );
-        assert_eq!(click(&mut t, &cx, 140.0, 140.0), vec![add]);
+        assert_eq!(click(&mut t, &cx, 140.0, 140.0), vec![Action::Commit, add]);
     }
 
     /// With an active line [A, B] and another line [B, C], clicking C from B extends the active
@@ -1056,7 +1087,7 @@ mod tests {
         t.lines.open = true;
         t.lines.line = Some(0);
         let connect = Action::Exec("paint.freeform.connectPoints".into(), json!({"from": 1, "to": 2, "line": 0, "stroke": false, "item": null}));
-        assert_eq!(click(&mut t, &cx, 150.0, 180.0), vec![connect]);
+        assert_eq!(click(&mut t, &cx, 150.0, 180.0), joined(connect));
     }
 
     /// An outside edit that removes a line before the active one shifts its index onto another
@@ -1100,7 +1131,7 @@ mod tests {
         t.history_moved();
         // Clicking C extends [A, B] (index 0) at B, not the stale index 1 ([Z, B]).
         let connect = Action::Exec("paint.freeform.connectPoints".into(), json!({"from": 2, "to": 4, "stroke": false, "item": null}));
-        assert_eq!(click(&mut t, &cx, 160.0, 190.0), vec![connect]);
+        assert_eq!(click(&mut t, &cx, 160.0, 190.0), joined(connect));
     }
 
     /// Clicking a neighboring point in Lines mode only selects it and continues from the line
@@ -1120,7 +1151,7 @@ mod tests {
         // Continuing from A extends [A, B] at A.
         cx.freeform_point = Some(0);
         let connect = Action::Exec("paint.freeform.connectPoints".into(), json!({"from": 0, "to": 2, "line": 0, "stroke": false, "item": null}));
-        assert_eq!(click(&mut t, &cx, 150.0, 180.0), vec![connect]);
+        assert_eq!(click(&mut t, &cx, 150.0, 180.0), joined(connect));
     }
 
     /// With two lines directly joining neighboring points, the active line is the one that
@@ -1139,7 +1170,7 @@ mod tests {
         assert_eq!(click(&mut t, &cx, 180.0, 120.0), vec![select(Some(1))], "selects the neighbor on the active line");
         cx.freeform_point = Some(1);
         let connect = Action::Exec("paint.freeform.connectPoints".into(), json!({"from": 1, "to": 2, "line": 1, "stroke": false, "item": null}));
-        assert_eq!(click(&mut t, &cx, 150.0, 180.0), vec![connect]);
+        assert_eq!(click(&mut t, &cx, 150.0, 180.0), joined(connect));
     }
 
     /// Escape while the button is held ends the line: the release joins nothing and leaves the
@@ -1245,7 +1276,7 @@ mod tests {
             cx.freeform_point = Some(2);
             assert_eq!(
                 t.pointer(&cx, &ev(PointerKind::Up, 150.0, 180.0)),
-                vec![Action::Exec("paint.freeform.connectPoints".into(), json!({"from": 1, "to": 2, "line": 0, "stroke": false, "item": null}))]
+                joined(Action::Exec("paint.freeform.connectPoints".into(), json!({"from": 1, "to": 2, "line": 0, "stroke": false, "item": null})))
             );
         }
         // The same holds for a new point joined to the open line. (The engine has extended fill
@@ -1291,7 +1322,7 @@ mod tests {
         cx.freeform_point = Some(2);
         assert_eq!(
             t.pointer(&cx, &ev(PointerKind::Up, 150.0, 180.0)),
-            vec![Action::Exec("paint.freeform.connectPoints".into(), json!({"from": 1, "to": 2, "line": 0, "stroke": false, "item": 0}))]
+            joined(Action::Exec("paint.freeform.connectPoints".into(), json!({"from": 1, "to": 2, "line": 0, "stroke": false, "item": 0})))
         );
     }
 

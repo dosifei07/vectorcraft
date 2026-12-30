@@ -2921,9 +2921,11 @@ impl Session {
             return;
         }
         let circle = self.tool.id() == vectorcraft_tools::curvature_circle::ID;
+        // A preview can still be canceled: these two hear of it when it commits.
+        let after_commit = circle || self.tool.holds_numbered_points();
         if self.in_tool_actions
-            || (circle && (self.previewing || self.in_interaction()))
-            || (!circle && !self.tool.wants_text() && self.tool.id() != "eyedropper")
+            || (after_commit && (self.previewing || self.in_interaction()))
+            || (!after_commit && !self.tool.wants_text() && self.tool.id() != "eyedropper")
         {
             return;
         }

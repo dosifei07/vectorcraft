@@ -2494,7 +2494,7 @@ impl Session {
         if deselected {
             self.notify_deselection();
         }
-        if self.tool.id() == vectorcraft_tools::curvature_circle::ID || (changed && field_preview) {
+        if self.tool.id() == vectorcraft_tools::curvature_circle::ID || self.tool.holds_numbered_points() || (changed && field_preview) {
             self.after_command(None);
         }
         Ok(())
