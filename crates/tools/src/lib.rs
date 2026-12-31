@@ -1095,6 +1095,7 @@ pub(crate) mod testutil {
             keyboard_increment: 1.0,
             recent_reference_colors: &[],
             freeform_point: None,
+            freeform_point_mark: None,
             raster_sample: 1,
             preview_bounds: false,
             scale_strokes: false,

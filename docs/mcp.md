@@ -4267,16 +4267,16 @@ CSS palette export skips contour swatches.
 `paint.editGradient {kind: "freeform"}` places four or more colour points inside each selected
 object (coloured along the stops; `mode: "points"|"lines"` is the Draw toggle). `paint.freeform.get` lists the points
 (document coordinates), lines and the selected point; `paint.freeform.addPoint {at, color?, opacity?, spread?,
-line?, lineIndex?}`, `setPoint {index?, …}`, `deletePoint {index?}`, `addLine {points}`, `connectPoints {from, to, line?}`,
+line?, from?, lineIndex?}`, `setPoint {index?, …}`, `deletePoint {index?}`, `addLine {points}`, `connectPoints {from, to, line?}`,
 `splitLine {line, segment, t?}` and `selectPoint {index|null}` edit them (`index` defaults to the selected
 point; each edit is one undo step). `connectPoints` extends the line ending or starting at `from` (else starts a
 line there) and selects `to`; with `line`, it extends that line at `from` instead (or starts a new line when
 `from` is not an end of the line), so another line at `from` stays as it is. `addPoint` with `line: true` joins
-the new point to the selected one on `lineIndex` when given, else on the line ending or starting there;
-without a selected point, `line: true` is an error (a saved step recorded before this check, with no
+the new point to `from`, or else to the selected point, on `lineIndex` when given, else on the line ending or starting there;
+without `from` or a selected point, `line: true` is an error (a saved step recorded before this check, with no
 `lineIndex`, adds the point without joining a line);
-`lineIndex` extends that line only when the selected point is one of its ends, else it starts a new line from
-the selected point. A point
+`lineIndex` extends that line only when the start point is one of its ends, else it starts a new line from
+the start point. A point
 already on another line is shared, and lines are never merged. With
 characters selected by the Type tool and no `ids`, `id` or `item`, `paint.editGradient`, `paint.setGradientGeom`,
 `gradient.presets.apply` and the point and line commands change only those characters (after Select All in threaded
